@@ -1,5 +1,6 @@
 global:
-  auditManagerHostname: 'auditmanager.trial.openg2p.org'
+  # The Audit Manager has no screen, only its API: audit-manager-api.<domain>.
+  auditManagerHostname: 'audit-manager-api.{{ .Release.Namespace }}.openg2p.org'
 
   # Database
   postgresqlHost: commons-postgresql

@@ -2,7 +2,7 @@ questions:
 
 # General
 - variable: global.auditManagerHostname
-  description: Hostname under which the Audit Manager service will be accessed
+  description: Hostname of the Audit Manager API (audit-manager-api.<domain>)
   type: string
   label: Audit Manager Hostname
   group: General
