@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from aiokafka import TopicPartition
 from aiokafka.errors import CommitFailedError
+from sqlalchemy.exc import IntegrityError
 
 from audit_manager.config import KafkaConfig
 from audit_manager.kafka.consumer import AuditConsumer, _FlushOnRevoke
@@ -37,7 +38,8 @@ def _record(partition: int, offset: int) -> SimpleNamespace:
 
 class FakeEngine:
     def __init__(self) -> None:
-        self.fail = 0  # number of next writes that fail
+        self.fail = 0  # number of next writes that fail (connection error)
+        self.refused: set[str] = set()  # ids Postgres refuses (data error)
         self.rows: list[str] = []
         self.log: list[str] = []
 
@@ -51,6 +53,10 @@ class FakeEngine:
 
         class Conn:
             async def execute(self, _sql, rows):
+                if any(r["id"] in engine.refused for r in rows):
+                    raise IntegrityError(
+                        "INSERT", {}, Exception('no partition of relation "audit_events"')
+                    )
                 engine.rows.extend(r["id"] for r in rows)
                 engine.log.append(f"insert {len(rows)}")
 
@@ -157,6 +163,55 @@ async def test_failed_write_is_read_again_not_skipped(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_row_in_a_month_without_partition_is_written_after_creating_it(
+    monkeypatch,
+) -> None:
+    import audit_manager.kafka.consumer as consumer_module
+
+    engine = FakeEngine()
+    c, kafka = _consumer(engine)
+    engine.refused = {"p0-o1"}  # dated in a month with no partition yet
+    created: list[str] = []
+
+    async def ensure(_engine, instants):
+        created.extend(sorted({f"{t:%Y-%m}" for t in instants}))
+        engine.refused.clear()
+
+    monkeypatch.setattr(consumer_module, "ensure_month_partitions", ensure)
+    c._batch = [_record(0, 0), _record(0, 1), _record(0, 2)]
+
+    await c._flush_pending(seek_back_on_failure=True)
+
+    assert created == ["2026-04"]  # the sample event's month
+    assert engine.rows == ["p0-o0", "p0-o1", "p0-o2"]
+    assert kafka.commits == [{TopicPartition(TOPIC, 0): 3}]
+    assert kafka.seeks == [] and c._backoff_s == 0
+
+
+@pytest.mark.asyncio
+async def test_a_refused_row_does_not_hold_up_the_others(monkeypatch, caplog) -> None:
+    import audit_manager.kafka.consumer as consumer_module
+
+    async def ensure(_engine, _instants):
+        pass
+
+    monkeypatch.setattr(consumer_module, "ensure_month_partitions", ensure)
+    engine = FakeEngine()
+    c, kafka = _consumer(engine)
+    engine.refused = {"p0-o1"}
+    c._batch = [_record(0, 0), _record(0, 1), _record(0, 2)]
+
+    with caplog.at_level(logging.ERROR, logger="audit_manager.kafka.consumer"):
+        await c._flush_pending(seek_back_on_failure=True)
+
+    assert engine.rows == ["p0-o0", "p0-o2"]
+    assert kafka.commits == [{TopicPartition(TOPIC, 0): 3}]
+    assert kafka.seeks == []
+    assert any("dropped, Postgres refused it: id=p0-o1" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
 async def test_only_assigned_partitions_are_committed() -> None:
     engine = FakeEngine()
     c, kafka = _consumer(engine)
@@ -228,3 +283,41 @@ async def test_stop_writes_and_commits_then_leaves_the_group(caplog) -> None:
     assert engine.rows == ["p0-o0", "p0-o1"]
     assert engine.log == ["insert 2", "commit", "leave group"]
     assert kafka.commits == [{TopicPartition(TOPIC, 0): 2}]
+
+
+@pytest.mark.asyncio
+async def test_subscribes_before_start(monkeypatch) -> None:
+    """start() waits for the subscribed topic; subscribing after it would join
+    with no partitions until the next metadata refresh (up to 5 minutes)."""
+    import audit_manager.kafka.consumer as consumer_module
+
+    calls: list[str] = []
+
+    class Recorder:
+        def __init__(self, *topics, **kwargs):
+            calls.append(f"init topics={list(topics)}")
+
+        def subscribe(self, topics, listener=None):
+            calls.append(f"subscribe {topics} listener={type(listener).__name__}")
+
+        async def start(self):
+            calls.append("start")
+
+        async def getmany(self, timeout_ms, max_records):
+            await asyncio.sleep(timeout_ms / 1000)
+            return {}
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(consumer_module, "AIOKafkaConsumer", Recorder)
+    c = AuditConsumer(cfg=KafkaConfig(), engine=FakeEngine(),
+                      batch_max_records=500, flush_interval_ms=50)
+    await c.start()
+    await c.stop()
+
+    assert calls == [
+        "init topics=[]",
+        f"subscribe ['{TOPIC}'] listener=_FlushOnRevoke",
+        "start",
+    ]

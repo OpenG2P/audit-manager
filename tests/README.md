@@ -46,11 +46,14 @@ Covers:
 `test_consumer.py` — writing to Postgres:
 
 - A failed write is read again (seek back), not skipped; nothing is committed.
+- An event dated in a month with no partition gets one; a row Postgres still
+  refuses is dropped and logged, and the rest of the batch is written.
+- It subscribes before starting, so its first join gets the topic's partitions.
 - A failed commit does not stop the consumer; only assigned partitions are committed.
 - Before a rebalance and on stop, what was read is written and committed,
   then the consumer leaves the group.
 
-48 test cases, about 1 s runtime.
+51 test cases, about 1 s runtime.
 
 ---
 

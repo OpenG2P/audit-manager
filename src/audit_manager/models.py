@@ -14,6 +14,7 @@ The design:
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
@@ -82,6 +83,44 @@ def _partition_name(start: datetime) -> str:
     return f"audit_events_{start.year:04d}_{start.month:02d}"
 
 
+def _create_partition_sql(start: datetime) -> str:
+    return (
+        f"CREATE TABLE IF NOT EXISTS {_partition_name(start)} "
+        f"PARTITION OF audit_events "
+        f"FOR VALUES FROM ('{start.isoformat()}') "
+        f"TO ('{_next_month(start).isoformat()}')"
+    )
+
+
+async def ensure_month_partitions(
+    engine: AsyncEngine, instants: Iterable[datetime]
+) -> None:
+    """Create the monthly partitions that hold `instants`, if missing.
+
+    For events dated outside the pre-created months (sent late, replayed, or
+    from a skewed clock), which Postgres would otherwise refuse. Retention
+    still applies: the maintainer drops months older than the window.
+    """
+    months = sorted(
+        {
+            # Naive times are stored as UTC (asyncpg); read them the same way.
+            _month_start(
+                t.astimezone(timezone.utc) if t.tzinfo else t.replace(tzinfo=timezone.utc)
+            )
+            for t in instants
+        }
+    )
+    for start in months:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(_create_partition_sql(start)))
+            logger.info("Audit partition %s ensured", _partition_name(start))
+        except Exception as e:  # noqa: BLE001 — another pod may race us
+            logger.warning(
+                "Could not create audit partition %s: %s", _partition_name(start), e
+            )
+
+
 async def create_parent_table(engine: AsyncEngine) -> None:
     """Create the parent table and indexes if they don't exist."""
     async with engine.begin() as conn:
@@ -108,16 +147,8 @@ async def ensure_partitions(
         # Create current + future partitions
         start = current
         for _ in range(pre_create_months):
-            end = _next_month(start)
-            name = _partition_name(start)
-            stmt = (
-                f"CREATE TABLE IF NOT EXISTS {name} "
-                f"PARTITION OF audit_events "
-                f"FOR VALUES FROM ('{start.isoformat()}') "
-                f"TO ('{end.isoformat()}')"
-            )
-            await conn.execute(text(stmt))
-            start = end
+            await conn.execute(text(_create_partition_sql(start)))
+            start = _next_month(start)
 
         # Drop partitions older than retention
         if retention_months > 0:

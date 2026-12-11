@@ -25,9 +25,11 @@ from typing import Any
 from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener, TopicPartition
 from aiokafka.structs import ConsumerRecord
 from sqlalchemy import text
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ..config import KafkaConfig
+from ..models import ensure_month_partitions
 from ..schema.cloud_event import CloudEvent
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,14 @@ _INSERT_SQL = text(
     ON CONFLICT (id, occurred_at) DO NOTHING
     """
 )
+
+
+def _is_refused_row(exc: BaseException) -> bool:
+    """Postgres refused the data (e.g. no partition for its month), as opposed
+    to a connection or server failure, which is worth retrying as is."""
+    return isinstance(exc, (IntegrityError, DataError)) and not getattr(
+        exc, "connection_invalidated", False
+    )
 
 
 # Bounds of the wait before reading again after a failed Postgres write.
@@ -96,8 +106,11 @@ class AuditConsumer:
             auto_offset_reset=self._cfg.consumer.auto_offset_reset,
             value_deserializer=lambda v: json.loads(v.decode("utf-8")),
         )
-        await self._consumer.start()
+        # Subscribe before start(): start() then waits for the topic's metadata
+        # (creating the topic where the broker auto-creates them), so the first
+        # join gets its partitions instead of waiting for a metadata refresh.
         self._consumer.subscribe([self._cfg.topic], listener=_FlushOnRevoke(self))
+        await self._consumer.start()
         self._task = asyncio.create_task(self._run(), name="audit-consumer")
         logger.info(
             "Kafka consumer started (group=%s, topic=%s)",
@@ -245,19 +258,8 @@ class AuditConsumer:
                                rec.topic, rec.offset, e)
                 bad.append(rec)
 
-        if rows:
-            try:
-                async with self._engine.begin() as conn:
-                    await conn.execute(_INSERT_SQL, rows)
-            except Exception:
-                # Do NOT commit offsets on failure; the caller seeks back (or
-                # the next owner reads them again). Idempotent inserts make
-                # this safe.
-                logger.exception(
-                    "Postgres insert failed for %d rows — offsets not committed",
-                    len(rows),
-                )
-                return False
+        if rows and not await self._write(rows):
+            return False
 
         # Compute max offset per partition across the whole batch (including bad
         # messages — we want to advance past them, not re-consume).
@@ -287,4 +289,58 @@ class AuditConsumer:
             len(bad),
             len(offsets),
         )
+        return True
+
+    async def _insert(self, rows: list[dict[str, Any]]) -> None:
+        async with self._engine.begin() as conn:
+            await conn.execute(_INSERT_SQL, rows)
+
+    async def _write(self, rows: list[dict[str, Any]]) -> bool:
+        """Insert `rows`. Returns False (nothing committed; the caller reads
+        them again) if Postgres or the connection failed.
+
+        A row Postgres refuses must not hold up the rows behind it forever:
+        create the monthly partitions the rows need and try again; if Postgres
+        still refuses some rows, write row by row and drop (and log) only those.
+        """
+        try:
+            await self._insert(rows)
+            return True
+        except Exception as e:  # noqa: BLE001
+            if not _is_refused_row(e):
+                # Do NOT commit offsets on failure; the caller seeks back (or
+                # the next owner reads them again). Idempotent inserts make
+                # this safe.
+                logger.exception(
+                    "Postgres insert failed for %d rows — offsets not committed",
+                    len(rows),
+                )
+                return False
+            logger.warning(
+                "Postgres refused a batch of %d rows (%s); ensuring their "
+                "monthly partitions", len(rows), str(e).splitlines()[0],
+            )
+
+        await ensure_month_partitions(self._engine, [r["occurred_at"] for r in rows])
+        try:
+            await self._insert(rows)
+            return True
+        except Exception as e:  # noqa: BLE001
+            if not _is_refused_row(e):
+                logger.exception("Postgres insert failed for %d rows", len(rows))
+                return False
+
+        for row in rows:
+            try:
+                await self._insert([row])
+            except Exception as e:  # noqa: BLE001
+                if not _is_refused_row(e):
+                    logger.exception("Postgres insert failed for %d rows", len(rows))
+                    return False
+                # Ids only: audit payloads are never written to the logs.
+                logger.error(
+                    "Audit event dropped, Postgres refused it: id=%s "
+                    "occurred_at=%s (%s)",
+                    row["id"], row["occurred_at"], str(e).splitlines()[0],
+                )
         return True
