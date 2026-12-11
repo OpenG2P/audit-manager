@@ -31,7 +31,7 @@ class ErrorDetail(BaseModel):
         description=(
             "OpenG2P-assigned error code. Catalog: "
             "`AUD-004` (ingest queue full — backpressure), "
-            "`AUD-005` (service not ready — startup incomplete), "
+            "`AUD-005` (service not ready — starting or stopping), "
             "`AUD-006` (database health check failed), "
             "`AUD-007` (batch payload exceeds configured max size)."
         ),

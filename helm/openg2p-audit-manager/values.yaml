@@ -102,6 +102,9 @@ auditManager:
     ingest:
       queueMaxSize: 10000
       maxBatchSize: 500
+      # On stop, how long to keep sending queued events to Kafka. Keep under
+      # terminationGracePeriodSeconds less the preStop sleep (see below).
+      drainTimeoutSeconds: 30
 
     kafka:
       topic: openg2p.audit.events
@@ -113,9 +116,16 @@ auditManager:
         lingerMs: 50
         compressionType: gzip    # stdlib-only; switch to zstd (+ zstandard dep) for higher volume
         maxBatchSize: 524288
+        # Events taken from the ingest queue and sent to Kafka together.
+        sendBatchSize: 500
+        # Resends after a Kafka error before an event is dropped (and logged).
+        sendRetries: 5
+        retryBackoffMs: 500
       consumer:
         batchMaxRecords: 500
         flushIntervalMs: 1000
+        # On stop, how long to write and commit what was read before leaving the group.
+        stopTimeoutSeconds: 10
         autoOffsetReset: earliest
         enableAutoCommit: false
 
@@ -227,3 +237,17 @@ auditManager:
       enabled: false
 
   containerPort: 8000
+
+  # ---------------------------------------------------------------------------
+  # Stopping (scale-down, upgrade, node drain). Kubernetes runs the preStop
+  # sleep while it takes the pod out of the Service, so callers stop being
+  # sent here; then SIGTERM: the pod answers 503 to new events, sends its
+  # queued events to Kafka (appConfig.ingest.drainTimeoutSeconds), writes and
+  # commits what its consumer read (consumer.stopTimeoutSeconds) and leaves
+  # the consumer group. The grace period must cover all three.
+  # ---------------------------------------------------------------------------
+  terminationGracePeriodSeconds: 60
+  lifecycleHooks:
+    preStop:
+      exec:
+        command: ["sleep", "5"]

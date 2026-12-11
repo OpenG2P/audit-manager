@@ -4,7 +4,7 @@ Three layers, matched to what they prove:
 
 | Layer          | What it covers                                              | Runs against          |
 | -------------- | ----------------------------------------------------------- | --------------------- |
-| **Unit**       | CloudEvents schema — required fields, invariants, mapping   | No infra, pure Python |
+| **Unit**       | Schema; sending to Kafka; writing to Postgres (fakes)       | No infra, pure Python |
 | **Smoke**      | End-to-end: HTTP → Kafka → Postgres, plus idempotency       | `docker compose up`   |
 | **Load**       | Concurrent POST throughput + no-drop verification           | `docker compose up`   |
 
@@ -14,7 +14,7 @@ Plus a **Postman collection** for interactive exploration.
 
 ## 1. Unit tests (`tests/unit/`)
 
-Pure pydantic validation — runs in under a second, no Docker required.
+Runs in about a second with fake Kafka and Postgres clients, no Docker required.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -35,7 +35,22 @@ Covers:
 - `CloudEvent.to_record()` produces the exact column shape inserted into
   Postgres, including `trace_id` extraction from a W3C `traceparent`.
 
-28 test cases, <1 s runtime.
+`test_producer.py` — sending to Kafka:
+
+- Events are sent in batches (`send_batch_size`), not one at a time; key per entity.
+- A full queue answers `503` `AUD-004`; a stopping pod answers `503` `AUD-005`.
+- Failed sends are sent again without resending the rest of the batch; an
+  event that cannot be sent is dropped and its id logged.
+- On stop, the queue is sent; the stop is bounded by `drain_timeout_seconds`.
+
+`test_consumer.py` — writing to Postgres:
+
+- A failed write is read again (seek back), not skipped; nothing is committed.
+- A failed commit does not stop the consumer; only assigned partitions are committed.
+- Before a rebalance and on stop, what was read is written and committed,
+  then the consumer leaves the group.
+
+48 test cases, about 1 s runtime.
 
 ---
 

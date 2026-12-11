@@ -16,6 +16,7 @@ data:
       ingest:
         queue_max_size: {{ .Values.appConfig.ingest.queueMaxSize }}
         max_batch_size: {{ .Values.appConfig.ingest.maxBatchSize }}
+        drain_timeout_seconds: {{ .Values.appConfig.ingest.drainTimeoutSeconds }}
 
       kafka:
         bootstrap_servers: {{ tpl .Values.global.kafkaBootstrapServers $ | quote }}
@@ -28,9 +29,13 @@ data:
           linger_ms: {{ .Values.appConfig.kafka.producer.lingerMs }}
           compression_type: {{ .Values.appConfig.kafka.producer.compressionType | quote }}
           max_batch_size: {{ .Values.appConfig.kafka.producer.maxBatchSize }}
+          send_batch_size: {{ .Values.appConfig.kafka.producer.sendBatchSize }}
+          send_retries: {{ .Values.appConfig.kafka.producer.sendRetries }}
+          retry_backoff_ms: {{ .Values.appConfig.kafka.producer.retryBackoffMs }}
         consumer:
           batch_max_records: {{ .Values.appConfig.kafka.consumer.batchMaxRecords }}
           flush_interval_ms: {{ .Values.appConfig.kafka.consumer.flushIntervalMs }}
+          stop_timeout_seconds: {{ .Values.appConfig.kafka.consumer.stopTimeoutSeconds }}
           auto_offset_reset: {{ .Values.appConfig.kafka.consumer.autoOffsetReset | quote }}
           enable_auto_commit: {{ .Values.appConfig.kafka.consumer.enableAutoCommit }}
 

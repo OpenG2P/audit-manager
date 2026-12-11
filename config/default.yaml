@@ -10,6 +10,10 @@ audit_manager:
     queue_max_size: 10000
     # Maximum events per single batch POST request.
     max_batch_size: 500
+    # On stop (scale-down, upgrade, node drain), how long to keep sending the
+    # queued events to Kafka. Keep it under the pod's
+    # terminationGracePeriodSeconds, less the preStop sleep.
+    drain_timeout_seconds: 30
 
   # Kafka
   kafka:
@@ -23,10 +27,18 @@ audit_manager:
       linger_ms: 50
       compression_type: gzip   # stdlib-only; switch to zstd (+ zstandard dep) if volume grows
       max_batch_size: 524288   # 512 KB
+      # Events taken from the ingest queue and sent to Kafka together.
+      send_batch_size: 500
+      # Times an event is sent again after a Kafka error before it is dropped
+      # (and its id logged); the wait doubles from retry_backoff_ms, up to 10 s.
+      send_retries: 5
+      retry_backoff_ms: 500
     consumer:
       # Trigger a Postgres flush after this many records or flush_interval_ms.
       batch_max_records: 500
       flush_interval_ms: 1000
+      # On stop, how long to write and commit what was read before leaving the group.
+      stop_timeout_seconds: 10
       auto_offset_reset: earliest
       # We commit offsets manually after each Postgres batch is persisted.
       enable_auto_commit: false

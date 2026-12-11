@@ -43,7 +43,7 @@
             }
           },
           "503": {
-            "description": "Service not ready or backpressure.\n\n- `AUD-004` \u2014 ingest queue full. Retry with exponential backoff + jitter.\n- `AUD-005` \u2014 service startup not complete.\n- `AUD-006` \u2014 database health check failed (surfaces via `/health`, but also blocks ingest readiness indirectly).",
+            "description": "Service not ready or backpressure.\n\n- `AUD-004` \u2014 ingest queue full. Retry with exponential backoff + jitter.\n- `AUD-005` \u2014 service starting or stopping (retry; another pod will take it).\n- `AUD-006` \u2014 database health check failed (surfaces via `/health`, but also blocks ingest readiness indirectly).",
             "content": {
               "application/json": {
                 "schema": {
@@ -102,7 +102,7 @@
             }
           },
           "503": {
-            "description": "Service not ready or backpressure.\n\n- `AUD-004` \u2014 ingest queue full. Retry with exponential backoff + jitter.\n- `AUD-005` \u2014 service startup not complete.\n- `AUD-006` \u2014 database health check failed (surfaces via `/health`, but also blocks ingest readiness indirectly).",
+            "description": "Service not ready or backpressure.\n\n- `AUD-004` \u2014 ingest queue full. Retry with exponential backoff + jitter.\n- `AUD-005` \u2014 service starting or stopping (retry; another pod will take it).\n- `AUD-006` \u2014 database health check failed (surfaces via `/health`, but also blocks ingest readiness indirectly).",
             "content": {
               "application/json": {
                 "schema": {
@@ -635,7 +635,7 @@
           "errorCode": {
             "type": "string",
             "title": "Errorcode",
-            "description": "OpenG2P-assigned error code. Catalog: `AUD-004` (ingest queue full \u2014 backpressure), `AUD-005` (service not ready \u2014 startup incomplete), `AUD-006` (database health check failed), `AUD-007` (batch payload exceeds configured max size).",
+            "description": "OpenG2P-assigned error code. Catalog: `AUD-004` (ingest queue full \u2014 backpressure), `AUD-005` (service not ready \u2014 starting or stopping), `AUD-006` (database health check failed), `AUD-007` (batch payload exceeds configured max size).",
             "examples": [
               "AUD-004"
             ]

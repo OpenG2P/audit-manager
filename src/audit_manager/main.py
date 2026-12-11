@@ -10,8 +10,13 @@ Lifespan:
     5. Start Kafka consumer (Postgres batch writer).
     6. Start partition-maintenance loop.
     7. Mark startup complete → /health returns 200.
-  Shutdown:
-    Reverse order — cancel workers, stop Kafka, dispose DB engine.
+  Shutdown (SIGTERM, after uvicorn has finished the requests in flight):
+    1. Answer 503 to new events (and on /health).
+    2. Stop the partition-maintenance loop.
+    3. Send the queued events to Kafka (up to ingest.drain_timeout_seconds),
+       then close the producer.
+    4. Write and commit what the consumer has read, then leave the group.
+    5. Dispose the DB engine.
 """
 
 from __future__ import annotations
@@ -74,7 +79,9 @@ async def lifespan(app: FastAPI):
 
     logger.info("Starting Kafka producer + drain worker...")
     _producer = AuditProducer(
-        cfg=settings.kafka, queue_max_size=settings.ingest.queue_max_size
+        cfg=settings.kafka,
+        queue_max_size=settings.ingest.queue_max_size,
+        drain_timeout_s=settings.ingest.drain_timeout_seconds,
     )
     await _producer.start()
 
@@ -84,6 +91,7 @@ async def lifespan(app: FastAPI):
         engine=engine,
         batch_max_records=settings.kafka.consumer.batch_max_records,
         flush_interval_ms=settings.kafka.consumer.flush_interval_ms,
+        stop_timeout_s=settings.kafka.consumer.stop_timeout_seconds,
     )
     await _consumer.start()
 
@@ -108,11 +116,12 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
-    if _consumer is not None:
-        await _consumer.stop()
-
+    # Producer first: its queue is the only copy of those events.
     if _producer is not None:
         await _producer.stop()
+
+    if _consumer is not None:
+        await _consumer.stop()
 
     await dispose_engine()
     logger.info("Shutdown complete.")

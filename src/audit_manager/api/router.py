@@ -25,6 +25,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from ..config import get_settings
+from ..kafka.producer import IngestStopped
 from ..schema.cloud_event import CloudEvent, EventBatch
 from .models import (
     AcceptedPayload,
@@ -52,7 +53,7 @@ def _now_iso() -> str:
 _INGEST_503_DESCRIPTION = (
     "Service not ready or backpressure.\n\n"
     "- `AUD-004` — ingest queue full. Retry with exponential backoff + jitter.\n"
-    "- `AUD-005` — service startup not complete.\n"
+    "- `AUD-005` — service starting or stopping (retry; another pod will take it).\n"
     "- `AUD-006` — database health check failed (surfaces via `/health`, but "
     "also blocks ingest readiness indirectly)."
 )
@@ -105,6 +106,11 @@ async def ingest_event(event: CloudEvent):
             content=make_error_response(
                 "AUD-004", "Audit ingest queue full — backpressure"
             ),
+        )
+    except IngestStopped:
+        return JSONResponse(
+            status_code=503,
+            content=make_error_response("AUD-005", "Service stopping"),
         )
 
     return AcceptedResponse(
@@ -178,6 +184,14 @@ async def ingest_batch(batch: EventBatch):
             content=make_error_response(
                 "AUD-004",
                 f"Queue full after accepting {len(accepted)}/{len(batch.events)}",
+            ),
+        )
+    except IngestStopped:
+        return JSONResponse(
+            status_code=503,
+            content=make_error_response(
+                "AUD-005",
+                f"Service stopping after accepting {len(accepted)}/{len(batch.events)}",
             ),
         )
 
